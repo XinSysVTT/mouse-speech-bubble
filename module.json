@@ -1,0 +1,19 @@
+{
+  "id": "mouse-speech-bubble",
+  "title": "Mouse Speech Bubble",
+  "description": "Toggle a visual speech-bubble pointer at your mouse cursor with a hotkey. Visible to every connected user. If you hover over a token, the bubble grows a tail pointing at it and the token gets highlighted, indicating that token is 'speaking'.",
+  "version": "0.0.1",
+  "compatibility": {
+    "minimum": "14",
+    "verified": "14"
+  },
+  "esmodules": [
+    "scripts/main.js"
+  ],
+  "authors": [
+    { "name": "Xinsys" }
+  ],
+  "url": "",
+  "manifest": "",
+  "download": ""
+}
