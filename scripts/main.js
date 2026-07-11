@@ -84,12 +84,12 @@ class MouseSpeechBubble {
 
     if (this.active) {
       this._attachListeners();
-      // ui.notifications?.info("Speech bubble: ON"); // disabled because it can be spammy if you toggle a lot
+      // ui.notifications?.info("Speech bubble: ON");
     } else {
       this._detachListeners();
       this._removeBubble(game.user.id);
       game.socket.emit(SOCKET_EVENT, { type: "hide", userId: game.user.id });
-      // ui.notifications?.info("Speech bubble: OFF"); // disabled because it can be spammy if you toggle a lot
+      // ui.notifications?.info("Speech bubble: OFF");
     }
   }
 
@@ -170,6 +170,46 @@ class MouseSpeechBubble {
     };
   }
 
+  /**
+   * Finds the point on a rectangle's edge closest to (px, py). If (px, py) is
+   * already outside the rect, that's just the usual clamp. If it's inside
+   * (the normal case, since we only have a token at all when the cursor is
+   * hovering over it) we instead measure the distance to each of the four
+   * edges and snap to the nearest one, so the tail points at the edge of the
+   * token closest to the mouse rather than dead center.
+   */
+  static _closestEdgePoint(px, py, rect) {
+    const left = rect.x;
+    const right = rect.x + rect.width;
+    const top = rect.y;
+    const bottom = rect.y + rect.height;
+
+    const cx = Math.max(left, Math.min(px, right));
+    const cy = Math.max(top, Math.min(py, bottom));
+
+    // Point was outside the rect - figure out which side of the box it's outside of.
+    if (cx !== px || cy !== py) {
+      let side;
+      if (px < left) side = "left";
+      else if (px > right) side = "right";
+      else if (py < top) side = "top";
+      else side = "bottom";
+      return { x: cx, y: cy, side };
+    }
+
+    // Point is inside - snap to whichever edge is nearest.
+    const distLeft = px - left;
+    const distRight = right - px;
+    const distTop = py - top;
+    const distBottom = bottom - py;
+    const minDist = Math.min(distLeft, distRight, distTop, distBottom);
+
+    if (minDist === distLeft) return { x: left, y: cy, side: "left" };
+    if (minDist === distRight) return { x: right, y: cy, side: "right" };
+    if (minDist === distTop) return { x: cx, y: top, side: "top" };
+    return { x: cx, y: bottom, side: "bottom" };
+  }
+
   /* ---------------------------------- */
   /* Socket handling                     */
   /* ---------------------------------- */
@@ -245,9 +285,22 @@ class MouseSpeechBubble {
     }
 
     const offset = 14 * scale;
-    const bx = x + offset;
-    const by = y - h - offset;
     const lineWidth = Math.max(1, 2 * scale);
+
+    // Use the token's actual rendered bounds when we can get them - this is what keeps
+    // the tail and ring accurate in scenes (like Ember's Vistas) where the visible art
+    // doesn't sit directly on top of the token's logical grid footprint.
+    const visualBounds = token ? this._getTokenVisualBounds(token) : null;
+    const tokenRect = visualBounds || (token ? { x: token.x, y: token.y, width: token.w, height: token.h } : null);
+    const edge = tokenRect ? this._closestEdgePoint(x, y, tokenRect) : null;
+
+    // If we're pointing at the token's left edge, flip the whole bubble onto the left
+    // side of the cursor instead of the default right side, so it doesn't stretch across
+    // the token to reach it.
+    const flip = edge?.side === "left";
+
+    const bx = flip ? x - offset - w : x + offset;
+    const by = y - h - offset;
 
     // Bubble body
     g.lineStyle(lineWidth, tint, 1);
@@ -259,28 +312,20 @@ class MouseSpeechBubble {
       g.nameText.position.set(bx + w / 2, by + h / 2);
     }
 
-    // Use the token's actual rendered bounds when we can get them - this is what keeps
-    // the tail and ring accurate in scenes (like Ember's Vistas) where the visible art
-    // doesn't sit directly on top of the token's logical grid footprint.
-    const visualBounds = token ? this._getTokenVisualBounds(token) : null;
+    // Tail: points at the edge of the hovered token closest to the mouse, otherwise the cursor.
+    const tailTargetX = edge ? edge.x : x;
+    const tailTargetY = edge ? edge.y : y + 10 * scale;
 
-    // Tail: points at the hovered token if there is one, otherwise points at the cursor.
-    let tailTargetX = x;
-    let tailTargetY = y + 10 * scale;
-    if (visualBounds) {
-      tailTargetX = visualBounds.x + visualBounds.width / 2;
-      tailTargetY = visualBounds.y + visualBounds.height / 2;
-    } else if (token) {
-      tailTargetX = token.center.x;
-      tailTargetY = token.center.y;
-    }
-    const tailBaseX = bx + 12 * scale;
+    // The tail's base sits near whichever side of the bubble is closest to the cursor,
+    // so it mirrors along with the bubble when flipped.
+    const tailBaseX = flip ? bx + w - 12 * scale : bx + 12 * scale;
+    const tailBaseSpan = flip ? -10 * scale : 10 * scale;
     const tailBaseY = by + h;
 
     g.lineStyle(lineWidth, tint, 1);
     g.beginFill(0x000000, opacity);
     g.moveTo(tailBaseX, tailBaseY);
-    g.lineTo(tailBaseX + 10 * scale, tailBaseY);
+    g.lineTo(tailBaseX + tailBaseSpan, tailBaseY);
     g.lineTo(tailTargetX, tailTargetY);
     g.closePath();
     g.endFill();
