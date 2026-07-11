@@ -13,7 +13,7 @@ class MouseSpeechBubble {
   static active = false;
   static bubbles = new Map(); // userId -> PIXI.Graphics
   static _lastSent = 0;
-  static _throttleMs = 60; 
+  static _throttleMs = 30; // don't flood the socket faster than this
   static _boundMove = null;
 
   /* ---------------------------------- */
@@ -24,6 +24,7 @@ class MouseSpeechBubble {
     game.socket.on(SOCKET_EVENT, this._onSocketMessage.bind(this));
 
     Hooks.on("canvasReady", () => {
+      // Old graphics belong to the previous canvas/stage - drop them.
       this._clearAllBubbles();
       if (this.active) this._attachListeners();
     });
@@ -83,12 +84,12 @@ class MouseSpeechBubble {
 
     if (this.active) {
       this._attachListeners();
-      //ui.notifications?.info("Speech bubble: ON"); // disabled because it can be annoying to see this every time you toggle the bubble on/off
+      // ui.notifications?.info("Speech bubble: ON"); // disabled because it can be spammy if you toggle a lot
     } else {
       this._detachListeners();
       this._removeBubble(game.user.id);
       game.socket.emit(SOCKET_EVENT, { type: "hide", userId: game.user.id });
-      // ui.notifications?.info("Speech bubble: OFF"); // disabled because it can be annoying to see this every time you toggle the bubble on/off
+      // ui.notifications?.info("Speech bubble: OFF"); // disabled because it can be spammy if you toggle a lot
     }
   }
 
@@ -135,6 +136,38 @@ class MouseSpeechBubble {
       const b = t.bounds;
       return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
     });
+  }
+
+  /**
+   * A token's document position (t.x/t.y/t.w/t.h, and therefore t.center) describes its
+   * logical grid footprint. That's normally also where the art is drawn, but some systems
+   * (e.g. Ember's Vista scenes) render the visible portrait somewhere else - larger, and
+   * anchored near the ground line - while the footprint stays small and stays put.
+   * Asking PIXI for the mesh's actual rendered bounds and converting them into
+   * canvas.stage's local space keeps us honest to whatever is really on screen,
+   * however the current scene chooses to draw it.
+   */
+  static _getTokenVisualBounds(token) {
+    const mesh = token?.mesh ?? token?.icon ?? token;
+    if (!mesh?.getBounds) return null;
+
+    let global;
+    try {
+      global = mesh.getBounds();
+    } catch (err) {
+      return null;
+    }
+    if (!global || !global.width || !global.height) return null;
+
+    const topLeft = canvas.stage.toLocal({ x: global.x, y: global.y });
+    const bottomRight = canvas.stage.toLocal({ x: global.x + global.width, y: global.y + global.height });
+
+    return {
+      x: topLeft.x,
+      y: topLeft.y,
+      width: bottomRight.x - topLeft.x,
+      height: bottomRight.y - topLeft.y
+    };
   }
 
   /* ---------------------------------- */
@@ -226,9 +259,21 @@ class MouseSpeechBubble {
       g.nameText.position.set(bx + w / 2, by + h / 2);
     }
 
+    // Use the token's actual rendered bounds when we can get them - this is what keeps
+    // the tail and ring accurate in scenes (like Ember's Vistas) where the visible art
+    // doesn't sit directly on top of the token's logical grid footprint.
+    const visualBounds = token ? this._getTokenVisualBounds(token) : null;
+
     // Tail: points at the hovered token if there is one, otherwise points at the cursor.
-    const tailTargetX = token ? token.center.x : x;
-    const tailTargetY = token ? token.center.y : y + 10 * scale;
+    let tailTargetX = x;
+    let tailTargetY = y + 10 * scale;
+    if (visualBounds) {
+      tailTargetX = visualBounds.x + visualBounds.width / 2;
+      tailTargetY = visualBounds.y + visualBounds.height / 2;
+    } else if (token) {
+      tailTargetX = token.center.x;
+      tailTargetY = token.center.y;
+    }
     const tailBaseX = bx + 12 * scale;
     const tailBaseY = by + h;
 
@@ -244,7 +289,17 @@ class MouseSpeechBubble {
     if (token) {
       const ringPad = 3 * scale;
       g.lineStyle(Math.max(1, 3 * scale), tint, 0.9);
-      g.drawRoundedRect(token.x - ringPad, token.y - ringPad, token.w + ringPad * 2, token.h + ringPad * 2, 6);
+      if (visualBounds) {
+        g.drawRoundedRect(
+          visualBounds.x - ringPad,
+          visualBounds.y - ringPad,
+          visualBounds.width + ringPad * 2,
+          visualBounds.height + ringPad * 2,
+          6
+        );
+      } else {
+        g.drawRoundedRect(token.x - ringPad, token.y - ringPad, token.w + ringPad * 2, token.h + ringPad * 2, 6);
+      }
     }
   }
 
