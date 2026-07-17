@@ -229,12 +229,17 @@ class MouseSpeechBubble {
 
   /**
    * A token's document position (t.x/t.y/t.w/t.h, and therefore t.center) describes its
-   * logical grid footprint. That's normally also where the art is drawn, but some systems
-   * (e.g. Ember's Vista scenes) render the visible portrait somewhere else - larger, and
-   * anchored near the ground line - while the footprint stays small and stays put.
-   * Asking PIXI for the mesh's actual rendered bounds and converting them into
-   * canvas.stage's local space keeps us honest to whatever is really on screen,
-   * however the current scene chooses to draw it.
+   * logical grid footprint. In Ember's Vista scenes the visible portrait is drawn
+   * somewhere else entirely - larger, and anchored near the ground line - while the
+   * footprint stays small and stays put. For those we want the ring/tail anchored to
+   * the actual rendered art, so we ask PIXI for the mesh's real bounds.
+   *
+   * But plenty of ordinary tokens also render art noticeably bigger than their grid
+   * square (oversized creature art, Foundry's built-in dynamic token rings, etc.) while
+   * staying centered on the same spot. Those aren't Vista-style offsets, and sizing the
+   * ring/bubble to that inflated art just looks huge. So we only trust the mesh bounds
+   * when its center is meaningfully displaced from the footprint's center; otherwise we
+   * return null and let callers fall back to the tight grid footprint.
    */
   static _getTokenVisualBounds(token) {
     const mesh = token?.mesh ?? token?.icon ?? token;
@@ -251,12 +256,25 @@ class MouseSpeechBubble {
     const topLeft = canvas.stage.toLocal({ x: global.x, y: global.y });
     const bottomRight = canvas.stage.toLocal({ x: global.x + global.width, y: global.y + global.height });
 
-    return {
+    const visual = {
       x: topLeft.x,
       y: topLeft.y,
       width: bottomRight.x - topLeft.x,
       height: bottomRight.y - topLeft.y
     };
+
+    const footprint = { x: token.x, y: token.y, width: token.w, height: token.h };
+    const fcx = footprint.x + footprint.width / 2;
+    const fcy = footprint.y + footprint.height / 2;
+    const vcx = visual.x + visual.width / 2;
+    const vcy = visual.y + visual.height / 2;
+    const centerOffset = Math.hypot(vcx - fcx, vcy - fcy);
+
+    // Displacement must be at least ~40% of a grid square to count as "offset" -
+    // ordinary art scaling keeps the center roughly put; Vista-style portraits don't.
+    const offsetThreshold = Math.max(footprint.width, footprint.height) * 0.4;
+
+    return centerOffset > offsetThreshold ? visual : null;
   }
 
   /**
