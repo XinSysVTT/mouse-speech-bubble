@@ -15,6 +15,9 @@ class MouseSpeechBubble {
   static _lastSent = 0;
   static _throttleMs = 30; // don't flood the socket faster than this
   static _boundMove = null;
+  static _boundClick = null;
+  static locked = false; // true while the bubble is pinned to a token instead of the mouse
+  static lockedTokenId = null;
 
   /* ---------------------------------- */
   /* Setup                               */
@@ -26,7 +29,14 @@ class MouseSpeechBubble {
     Hooks.on("canvasReady", () => {
       // Old graphics belong to the previous canvas/stage - drop them.
       this._clearAllBubbles();
+      this.locked = false;
+      this.lockedTokenId = null;
       if (this.active) this._attachListeners();
+    });
+
+    // Keep a locked bubble pinned to its token as the token moves/drags.
+    Hooks.on("refreshToken", (token) => {
+      if (this.locked && this.lockedTokenId === token.id) this._updateLockedRender();
     });
   }
 
@@ -87,6 +97,8 @@ class MouseSpeechBubble {
       // ui.notifications?.info("Speech bubble: ON");
     } else {
       this._detachListeners();
+      this.locked = false;
+      this.lockedTokenId = null;
       this._removeBubble(game.user.id);
       game.socket.emit(SOCKET_EVENT, { type: "hide", userId: game.user.id });
       // ui.notifications?.info("Speech bubble: OFF");
@@ -96,14 +108,18 @@ class MouseSpeechBubble {
   static _attachListeners() {
     if (!canvas?.stage) return;
     this._boundMove = this._onMove.bind(this);
+    this._boundClick = this._onClick.bind(this);
     canvas.stage.on("pointermove", this._boundMove);
+    canvas.stage.on("pointerdown", this._boundClick);
   }
 
   static _detachListeners() {
-    if (canvas?.stage && this._boundMove) {
-      canvas.stage.off("pointermove", this._boundMove);
+    if (canvas?.stage) {
+      if (this._boundMove) canvas.stage.off("pointermove", this._boundMove);
+      if (this._boundClick) canvas.stage.off("pointerdown", this._boundClick);
     }
     this._boundMove = null;
+    this._boundClick = null;
   }
 
   /* ---------------------------------- */
@@ -111,6 +127,10 @@ class MouseSpeechBubble {
   /* ---------------------------------- */
 
   static _onMove(event) {
+    // While locked onto a token, the bubble ignores the mouse entirely and
+    // is instead driven by _updateLockedRender() (see refreshToken hook).
+    if (this.locked) return;
+
     const now = Date.now();
     if (now - this._lastSent < this._throttleMs) return;
     this._lastSent = now;
@@ -124,6 +144,70 @@ class MouseSpeechBubble {
       x: pos.x,
       y: pos.y,
       tokenId: token?.id ?? null,
+      color: game.user.color
+    };
+
+    this._render(payload);
+    game.socket.emit(SOCKET_EVENT, payload);
+  }
+
+  /**
+   * Click-to-pin: clicking a token locks the bubble to it (it stops following
+   * the mouse and tracks the token instead, even if the token is dragged).
+   * Clicking the same locked token again, or clicking empty canvas while
+   * locked, releases the lock and the bubble resumes following the mouse.
+   * Clicking a different token while locked just re-targets the lock.
+   */
+  static _onClick(event) {
+    if (!this.active) return;
+    // Only the primary (left) button toggles the lock - right-click/middle-click
+    // are used elsewhere by Foundry (context menu, panning) and shouldn't be hijacked.
+    if (event.data?.button !== undefined && event.data.button !== 0) return;
+
+    const pos = event.data.getLocalPosition(canvas.stage);
+    const token = this._findTokenAt(pos.x, pos.y);
+
+    if (token) {
+      if (this.locked && this.lockedTokenId === token.id) {
+        this._unlock(event);
+      } else {
+        this.locked = true;
+        this.lockedTokenId = token.id;
+        this._updateLockedRender();
+      }
+    } else if (this.locked) {
+      this._unlock(event);
+    }
+  }
+
+  static _unlock(event) {
+    this.locked = false;
+    this.lockedTokenId = null;
+    // Snap the bubble to the current mouse position right away rather than
+    // waiting for the next pointermove event.
+    if (event) this._onMove(event);
+  }
+
+  /**
+   * Re-renders the locked bubble anchored to its token's current position.
+   * Called right when a lock is set, and again from the refreshToken hook
+   * whenever the locked token moves (e.g. gets dragged).
+   */
+  static _updateLockedRender() {
+    if (!this.locked || !this.lockedTokenId) return;
+    const token = canvas.tokens.get(this.lockedTokenId);
+    if (!token) {
+      this._unlock();
+      return;
+    }
+
+    const rect = this._getTokenVisualBounds(token) || { x: token.x, y: token.y, width: token.w, height: token.h };
+    const payload = {
+      type: "move",
+      userId: game.user.id,
+      x: rect.x + rect.width / 2,
+      y: rect.y,
+      tokenId: token.id,
       color: game.user.color
     };
 
