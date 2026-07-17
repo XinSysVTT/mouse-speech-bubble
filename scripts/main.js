@@ -110,13 +110,18 @@ class MouseSpeechBubble {
     this._boundMove = this._onMove.bind(this);
     this._boundClick = this._onClick.bind(this);
     canvas.stage.on("pointermove", this._boundMove);
-    canvas.stage.on("pointerdown", this._boundClick);
+    // Capture phase: a token's own interaction manager stops a pointerdown
+    // from bubbling back up to the stage once it handles it (e.g. to select
+    // itself), so a normal bubble-phase listener here would never fire when
+    // clicking directly on a token. Capture runs on the way down, before
+    // that happens, so we see every click regardless.
+    canvas.stage.addEventListener("pointerdown", this._boundClick, { capture: true });
   }
 
   static _detachListeners() {
     if (canvas?.stage) {
       if (this._boundMove) canvas.stage.off("pointermove", this._boundMove);
-      if (this._boundClick) canvas.stage.off("pointerdown", this._boundClick);
+      if (this._boundClick) canvas.stage.removeEventListener("pointerdown", this._boundClick, { capture: true });
     }
     this._boundMove = null;
     this._boundClick = null;
